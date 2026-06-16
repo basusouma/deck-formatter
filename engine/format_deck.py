@@ -39,6 +39,7 @@ import sys
 
 from pptx import Presentation
 from pptx.enum.shapes import PP_PLACEHOLDER
+from pptx.oxml.ns import qn
 from pptx.util import Inches
 
 # Same-dir engine modules (sys.path[0] is engine/ when run as a script).
@@ -133,9 +134,19 @@ def _flat_layouts(prs):
 
 
 def _clear_slides(prs):
-    """Remove any slides the template ships with, keeping masters/layouts/theme."""
+    """Remove any slides the template ships with, keeping masters/layouts/theme.
+
+    Drops both the slide-id entries AND the underlying slide parts/relationships.
+    Removing only the id entries leaves orphaned slideN.xml parts in the package,
+    which then collide with freshly added slides on save (duplicate zip entries ->
+    a corrupt .pptx). A blank template has no slides so this only bites real decks.
+    """
+    prs_part = prs.part
     sld_id_lst = prs.slides._sldIdLst
     for sld_id in list(sld_id_lst):
+        rId = sld_id.get(qn("r:id"))
+        if rId:
+            prs_part.drop_rel(rId)  # unreference the part so it isn't serialized
         sld_id_lst.remove(sld_id)
 
 
@@ -164,6 +175,21 @@ def _fill_body(placeholder, body):
         para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
         para.text = item.get("text", "")
         para.level = int(item.get("level", 0))
+
+
+def _set_notes(slide, notes):
+    """Write speaker notes if the template supports them. Returns False (without
+    raising) when the notes master has no notes placeholder -- some real-world
+    templates ship a stripped notes master, and missing notes must never abort
+    the build."""
+    try:
+        tf = slide.notes_slide.notes_text_frame
+        if tf is not None:
+            tf.text = notes
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def _place_images(slide, images, media_dir):
@@ -215,8 +241,12 @@ def build(template_path, plan, media_dir, out_path):
         _place_images(slide, spec.get("images") or [], media_dir)
 
         notes = spec.get("notes")
-        if notes:
-            slide.notes_slide.notes_text_frame.text = notes
+        if notes and not _set_notes(slide, notes):
+            print(
+                f"  ! slide {n}: template notes master has no notes placeholder; "
+                f"speaker note dropped",
+                file=sys.stderr,
+            )
 
     prs.save(out_path)
     return len(plan.get("slides", []))

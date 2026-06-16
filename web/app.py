@@ -16,12 +16,14 @@ Run:
 """
 
 import hmac
+import logging
 import os
 import shutil
 import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 
@@ -125,9 +127,18 @@ def _estimate_cost_usd(input_tokens: int, output_tokens: int) -> float:
     return input_tokens / 1_000_000 * pin + output_tokens / 1_000_000 * pout
 
 
+def _sanitize(text: str) -> str:
+    """Strip the API key from anything we log or return to the client."""
+    if API_KEY and text:
+        text = text.replace(API_KEY, "***REDACTED***")
+    return text
+
+
 # --------------------------------------------------------------------------- #
 # App
 # --------------------------------------------------------------------------- #
+logging.basicConfig(level=logging.INFO, stream=sys.stdout)
+log = logging.getLogger("deck-formatter")
 app = FastAPI(title="deck-formatter (gated)")
 
 PAGE = """<!doctype html>
@@ -274,6 +285,7 @@ async def format_deck(
             )
 
     workdir = tempfile.mkdtemp(prefix="deckfmt_")
+    step = "setup"
     try:
         template_path = os.path.join(workdir, "reference.pptx")
         deck_path = os.path.join(workdir, "deck.pptx")
@@ -295,9 +307,16 @@ async def format_deck(
             )
 
         # 6. analyze -> extract -> plan (bounded) -> build.
+        # Each step is labeled so a failure points at the exact stage. The outer
+        # handler logs the full traceback (to stdout, which Render captures) and
+        # returns the real error type + message -- with the API key scrubbed.
+        step = "analyze"
         profile = analyze(template_path)
+
+        step = "extract"
         content = extract(deck_path, media_dir)
 
+        step = "plan"
         from anthropic import Anthropic
 
         client = Anthropic(api_key=API_KEY)
@@ -308,16 +327,12 @@ async def format_deck(
             + _json(content)
             + "\n\nReturn the plan JSON now."
         )
-        try:
-            resp = client.messages.create(
-                model=MODEL,
-                max_tokens=PLANNER_MAX_TOKENS,  # conservative: bounds per-request cost
-                system=SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": user}],
-            )
-        except Exception:
-            # Don't surface provider errors (could echo auth details).
-            raise HTTPException(502, "Planning service is unavailable right now.")
+        resp = client.messages.create(
+            model=MODEL,
+            max_tokens=PLANNER_MAX_TOKENS,  # conservative: bounds per-request cost
+            system=SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user}],
+        )
 
         # Tally the estimated cost against the soft monthly budget.
         usage = getattr(resp, "usage", None)
@@ -328,11 +343,9 @@ async def format_deck(
                 _budget["spent_usd"] += cost
 
         text = "".join(b.text for b in resp.content if b.type == "text")
-        try:
-            plan = _strip_to_json(text)
-        except Exception:
-            raise HTTPException(502, "Could not parse the plan; try a smaller deck.")
+        plan = _strip_to_json(text)
 
+        step = "build"
         build(template_path, plan, media_dir, out_path)
 
         # Stream the result, then clean up the temp workdir.
@@ -342,9 +355,16 @@ async def format_deck(
             filename="formatted-deck.pptx",
             background=BackgroundTask(shutil.rmtree, workdir, ignore_errors=True),
         )
-    except Exception:
+    except HTTPException:
         shutil.rmtree(workdir, ignore_errors=True)
         raise
+    except Exception as exc:
+        shutil.rmtree(workdir, ignore_errors=True)
+        tb = _sanitize(traceback.format_exc())
+        log.error("FORMAT FAILED at step '%s':\n%s", step, tb)
+        # Surface the real error type + message (key scrubbed) instead of a bare 500.
+        detail = _sanitize(f"[{step}] {type(exc).__name__}: {exc}")
+        raise HTTPException(500, detail)
 
 
 def _json(obj):
