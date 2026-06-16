@@ -6,10 +6,11 @@ downloadable `.pptx`. You provide two files:
 - **Reference template** — its *look* is adopted (theme, fonts, colors, layouts).
 - **Formattable deck** — its *content* is preserved (titles, bullets, images, notes).
 
-> **Live demo:** the hosted instance is **password-gated**. It runs on a single
-> shared Anthropic key protected by an access password, per-IP rate limits, upload
-> and slide caps, and a soft monthly budget — so the key can be exposed to known
-> users without runaway cost. See [Web mode](#3-web-fastapi--my-key-but-gated).
+> **Live demo: [deck.getlazy.space](https://deck.getlazy.space)** — the hosted
+> instance is **password-gated**. It runs on a single shared Anthropic key
+> protected by an access password, per-IP rate limits, upload and slide caps, and a
+> soft monthly budget — so the key can be exposed to known users without runaway
+> cost. See [Web mode](#3-web-fastapi--my-key-but-gated).
 
 ## Design
 
