@@ -1,0 +1,12 @@
+# Deck reformatting engine
+python-pptx        # read/write .pptx, drive template layouts
+lxml               # low-level OOXML manipulation
+
+# LLM planning step
+anthropic          # Anthropic SDK (creative planning only)
+
+# Web service
+fastapi            # upload/download API
+uvicorn[standard]  # ASGI server
+python-multipart   # required by FastAPI for multipart file uploads
+python-dotenv      # load a local .env in dev (prod uses real env vars)
